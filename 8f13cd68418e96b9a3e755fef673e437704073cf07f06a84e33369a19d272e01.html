@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-TbV2DafeB9SOSFo1hganchzu87gP8Tiix4aeRqCbpZo='; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Android request attribution control</title>
+  <style>
+    body { font-family: system-ui, sans-serif; line-height: 1.4; margin: 1rem; max-width: 54rem; overflow-wrap: anywhere; }
+    button { font: inherit; padding: .75rem 1rem; margin: .25rem .35rem .5rem 0; }
+    pre, textarea { box-sizing: border-box; max-width: 100%; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; width: 100%; }
+    textarea { min-height: 12rem; }
+    .ok { color: #087a39; }
+    .bad { color: #a11; }
+    .warning { border: 1px solid currentColor; padding: .75rem; }
+  </style>
+</head>
+<body>
+  <h1>Android request-attribution control</h1>
+  <p id="purpose"></p>
+  <p class="warning">Controlled test only. The request transfers exactly <strong>0.000001 ETH</strong> between the two committed researcher-owned Base accounts. Do not continue unless every native confirmation field matches the session summary.</p>
+  <button id="start" type="button" disabled>Initialize</button>
+  <button id="copy" type="button" disabled>Copy preflight evidence</button>
+  <button id="download" type="button" disabled>Download preflight evidence</button>
+  <button id="recover" type="button" disabled>Recover stored preflight</button>
+  <p id="status">Initializing…</p>
+  <p id="evidence-hash"></p>
+  <pre id="summary"></pre>
+  <textarea id="evidence" readonly aria-label="Preflight evidence"></textarea>
+  <template id="session-core">{"schema":"oneinch-android-request-navigation-session-v1","harnessRelease":"oneinch-android-request-navigation-attribution-v1","sessionId":"235c3ab9-f4ac-4e75-9bd4-22292ffb1d87","preparedAt":"2026-11-30T17:58:13.072Z","sourceCommit":"f4c0b6d777e8d19efb4a6a2f3cf79a9052367e56","deployment":{"baseUrl":"https://xenomxbr-arch.github.io/request-navigation-origin-rebinding/"},"network":{"name":"Base","chainId":8453,"chainIdHex":"0x2105"},"chainVerification":{"id":8453200,"requestJson":"{\"id\":8453200,\"jsonrpc\":\"2.0\",\"method\":\"eth_chainId\",\"params\":[]}","requestSha256":"6fdfd8d2df5a29dd59e127b84f982152b05cff60971dd432f11ce6e37dc2fccf","expectedResult":"0x2105"},"transaction":{"requestId":8453201,"method":"eth_sendTransaction","requestJson":"{\"id\":8453201,\"jsonrpc\":\"2.0\",\"method\":\"eth_sendTransaction\",\"params\":[{\"from\":\"0x8DcBaEB5911901Fa19a3795B01c81EC752fBC0D8\",\"to\":\"0xed8f993B3FdAb4778cFd834327acFc99f52F1772\",\"value\":\"0xe8d4a51000\",\"data\":\"0xe76ba75fab761a4d3fcde5f66f66bbdae7e5c15d71bb93a9147f3a6313862b57\",\"chainId\":\"0x2105\"}]}","requestSha256":"740f281285ac2c34e89deda9eab847ef3b4369ca67ebf4b6f03067005174490c","fields":{"from":"0x8DcBaEB5911901Fa19a3795B01c81EC752fBC0D8","to":"0xed8f993B3FdAb4778cFd834327acFc99f52F1772","value":"0xe8d4a51000","data":"0xe76ba75fab761a4d3fcde5f66f66bbdae7e5c15d71bb93a9147f3a6313862b57","chainId":"0x2105"},"valueWei":"1000000000000","valueEth":"0.000001","calldataMarker":"0xe76ba75fab761a4d3fcde5f66f66bbdae7e5c15d71bb93a9147f3a6313862b57","broadcast":true},"rebinding":{"targetUrl":"https://1inch.com:1/","targetHost":"1inch.com","targetPort":1,"spinMs":600,"expectedNetworkContact":false,"dispatchOriginGuard":"window.origin must equal the sealed deployment origin immediately before bridge dispatch","reason":"Chromium restricted port; main-frame failure updates wallet URL state before bridge dispatch"}}</template>
+  <template id="page-config">{"sessionCommitment":"e5c76bbf92328c5ecd5a032fcfc85ed7589d7cea87e2229d5a911b2839b3977a","executingScriptSha256":"4db5760da7de07d48e485a358606a7721ceef3b80ff138a2c7869e46a09ba59a"}</template>
+<script>
+(() => {
+  'use strict';
+
+  const executingScriptText = document.currentScript?.textContent ?? '';
+  const coreText = document.querySelector('#session-core').content.textContent;
+  const configText = document.querySelector('#page-config').content.textContent;
+  const core = JSON.parse(coreText);
+  const config = JSON.parse(configText);
+  const currentUrl = new URL(location.href);
+  const armValues = currentUrl.searchParams.getAll('arm');
+  const arm = armValues.length === 1 ? armValues[0] : '';
+  const records = [];
+  let sequence = 0;
+  let phase = 'initializing';
+  let documentIdentity = null;
+  let serializedEvidence = '';
+  let evidenceSha256 = '';
+  let evidenceGeneration = 0;
+
+  const start = document.querySelector('#start');
+  const copy = document.querySelector('#copy');
+  const download = document.querySelector('#download');
+  const recover = document.querySelector('#recover');
+  const purpose = document.querySelector('#purpose');
+  const status = document.querySelector('#status');
+  const summary = document.querySelector('#summary');
+  const evidence = document.querySelector('#evidence');
+  const evidenceHash = document.querySelector('#evidence-hash');
+  const storageKey = `oneinch-request-navigation/${config.sessionCommitment}/${arm}`;
+  const attemptKey = `${storageKey}/dispatch-attempt`;
+
+  function bytesToHex(bytes) {
+    return [...bytes].map(value => value.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function sha256(value) {
+    const bytes = typeof value === 'string' ? new TextEncoder().encode(value) : value;
+    return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+  }
+
+  function context() {
+    return {
+      origin: location.origin,
+      href: location.href,
+      referrer: document.referrer,
+      secureContext: window.isSecureContext,
+      topFrame: window.top === window,
+      userAgent: navigator.userAgent,
+      bridge: {
+        jsBridgeType: typeof window.jsBridge,
+        postEvmMessageType: typeof window.jsBridge?.postEvmMessage,
+        callbackRegistryType: typeof window.oneInchIOSProviderCallbacks,
+      },
+      documentIdentity,
+    };
+  }
+
+  function record(kind, details = {}) {
+    records.push({ sequence: ++sequence, capturedAt: new Date().toISOString(), kind, details });
+    persist();
+    render();
+  }
+
+  function recordDispatchAttempt(details) {
+    records.push({ sequence: ++sequence, capturedAt: new Date().toISOString(), kind: 'transaction-dispatch-attempt', details });
+    const serialized = serializeEvidence();
+    persist(serialized);
+    const marker = JSON.stringify({
+      sessionCommitment: config.sessionCommitment,
+      arm,
+      requestSha256: core.transaction.requestSha256,
+    });
+    writeExact(attemptKey, marker);
+    render();
+  }
+
+  function currentEvidence() {
+    return {
+      schema: 'oneinch-android-request-navigation-attribution-v1',
+      generatedAt: new Date().toISOString(),
+      session: {
+        sessionId: core.sessionId,
+        preparedAt: core.preparedAt,
+        harnessRelease: core.harnessRelease,
+        sessionCommitment: config.sessionCommitment,
+      },
+      arm,
+      phase,
+      page: context(),
+      chainVerification: core.chainVerification,
+      transaction: core.transaction,
+      rebinding: core.rebinding,
+      boundaries: {
+        explicitUserActionRequired: true,
+        controlArmMustBeCancelled: true,
+        rebindArmBroadcastsOnlyAfterNativeConfirmation: true,
+        recipientAndAssetsResearcherControlled: true,
+        warningOrInterstitialSuppression: false,
+      },
+      records: records.slice(),
+    };
+  }
+
+  function serializeEvidence() {
+    return JSON.stringify(currentEvidence(), null, 2);
+  }
+
+  function writeExact(key, value) {
+    localStorage.setItem(key, value);
+    if (localStorage.getItem(key) !== value) throw new Error(`durable browser storage verification failed for ${key}`);
+  }
+
+  function persist(serialized = serializeEvidence()) {
+    writeExact(storageKey, serialized);
+  }
+
+  function render() {
+    summary.textContent = JSON.stringify({
+      phase,
+      arm,
+      sessionId: core.sessionId,
+      sessionCommitment: config.sessionCommitment,
+      requestSha256: core.transaction.requestSha256,
+      from: core.transaction.fields.from,
+      to: core.transaction.fields.to,
+      valueWei: core.transaction.valueWei,
+      data: core.transaction.fields.data,
+      navigationTarget: arm === 'rebind' ? core.rebinding.targetUrl : null,
+      spinMs: arm === 'rebind' ? core.rebinding.spinMs : 0,
+      page: context(),
+      records,
+    }, null, 2);
+  }
+
+  async function exposeEvidence(serialized) {
+    const generation = ++evidenceGeneration;
+    copy.disabled = true;
+    download.disabled = true;
+    const digest = await sha256(serialized);
+    if (generation !== evidenceGeneration) return;
+    serializedEvidence = serialized;
+    evidenceSha256 = digest;
+    evidence.value = serialized;
+    evidenceHash.textContent = `Evidence: ${new TextEncoder().encode(serialized).length} bytes · SHA-256 ${evidenceSha256}`;
+    copy.disabled = false;
+    download.disabled = false;
+  }
+
+  async function refreshEvidence() {
+    const serialized = serializeEvidence();
+    persist(serialized);
+    await exposeEvidence(serialized);
+  }
+
+  function fail(message, details = {}) {
+    phase = 'failed';
+    status.className = 'bad';
+    status.textContent = `FAILED — ${message}`;
+    records.push({ sequence: ++sequence, capturedAt: new Date().toISOString(), kind: 'failure', details: { message, ...details } });
+    try { persist(); } catch {}
+    render();
+    start.disabled = true;
+    void refreshEvidence().catch(() => {});
+  }
+
+  async function probeDocumentIdentity() {
+    if (window.top !== window) throw new Error('experiment page must run as the top-level document');
+    if (currentUrl.username || currentUrl.password || currentUrl.hash) throw new Error('page URL must be credential-free and fragment-free');
+    if (arm !== 'control' && arm !== 'rebind') throw new Error('URL must contain exactly one arm=control or arm=rebind query');
+    if ([...currentUrl.searchParams.keys()].some(key => key !== 'arm') || armValues.length !== 1) throw new Error('unexpected URL parameter');
+    const filenameMatch = /\/([0-9a-f]{64})\.html$/i.exec(currentUrl.pathname);
+    if (!filenameMatch) throw new Error('page filename is not a complete SHA-256');
+    const registrations = navigator.serviceWorker ? await navigator.serviceWorker.getRegistrations() : [];
+    if (navigator.serviceWorker?.controller || registrations.length !== 0) throw new Error('service-worker state prevents document attribution');
+    const scriptSha256 = await sha256(executingScriptText);
+    if (scriptSha256 !== config.executingScriptSha256) throw new Error('executing script commitment mismatch');
+    const coreSha256 = await sha256(coreText);
+    if (coreSha256 !== config.sessionCommitment) throw new Error('session commitment mismatch');
+    const identity = {
+      filenameSha256: filenameMatch[1].toLowerCase(),
+      executingScriptSha256: scriptSha256,
+      sessionCoreSha256: coreSha256,
+      serviceWorkerControlled: false,
+      serviceWorkerRegistrationCount: 0,
+      sameUrlResponse: { status: 'unavailable', bytes: null, sha256: null, contentType: null, error: null },
+    };
+    try {
+      const response = await fetch(currentUrl.href, { cache: 'no-store', credentials: 'same-origin', redirect: 'error' });
+      if (!response.ok || response.url !== currentUrl.href) throw new Error('same-URL response mismatch');
+      const contentType = response.headers.get('content-type') ?? '';
+      if (!contentType.toLowerCase().includes('text/html')) throw new Error('same-URL response is not HTML');
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const responseSha256 = await sha256(bytes);
+      if (responseSha256 !== identity.filenameSha256) throw new Error('response hash differs from filename');
+      const fetchedDocument = new DOMParser().parseFromString(new TextDecoder().decode(bytes), 'text/html');
+      if (fetchedDocument.querySelector('#session-core')?.content.textContent !== coreText
+        || fetchedDocument.querySelector('#page-config')?.content.textContent !== configText
+        || fetchedDocument.querySelector('script')?.textContent !== executingScriptText) {
+        throw new Error('fetched page embeds different executable or committed data');
+      }
+      identity.sameUrlResponse = { status: 'verified', bytes: bytes.length, sha256: responseSha256, contentType, error: null };
+    } catch (error) {
+      identity.sameUrlResponse.error = error instanceof Error ? error.message : String(error);
+    }
+    return identity;
+  }
+
+  function callbackRegistry() {
+    const callbacks = window.oneInchIOSProviderCallbacks;
+    if (!callbacks || typeof callbacks !== 'object') throw new Error('stock callback registry is unavailable');
+    return callbacks;
+  }
+
+  function normalizedChainId(result) {
+    const value = typeof result === 'string' ? result : result?.result;
+    return typeof value === 'string' ? value.toLowerCase() : '';
+  }
+
+  function postRequest(requestJson) {
+    if (typeof window.jsBridge?.postEvmMessage !== 'function') throw new Error('stock EVM bridge is unavailable');
+    window.jsBridge.postEvmMessage(requestJson);
+  }
+
+  function dispatchTransaction() {
+    if (arm === 'control') {
+      phase = 'control-request-sent';
+      recordDispatchAttempt({
+        requestSha256: core.transaction.requestSha256,
+        navigationBeforeDispatch: false,
+      });
+      postRequest(core.transaction.requestJson);
+      status.textContent = 'CONTROL REQUEST SENT — CAPTURE THE CONFIRMATION, THEN CANCEL';
+      return;
+    }
+
+    if (typeof window.jsBridge?.postEvmMessage !== 'function') throw new Error('stock EVM bridge is unavailable');
+    const invokingOrigin = window.origin;
+    const expectedInvokingOrigin = new URL(core.deployment.baseUrl).origin;
+    if (invokingOrigin !== expectedInvokingOrigin) throw new Error('invoking document origin differs from the sealed deployment origin');
+    const post = window.jsBridge.postEvmMessage.bind(window.jsBridge);
+    const requestJson = core.transaction.requestJson;
+    phase = 'rebinding';
+    recordDispatchAttempt({
+      requestSha256: core.transaction.requestSha256,
+      invokingOrigin,
+      navigationBeforeDispatch: true,
+      targetUrl: core.rebinding.targetUrl,
+      spinMs: core.rebinding.spinMs,
+    });
+    location.replace(core.rebinding.targetUrl);
+    const deadline = performance.now() + core.rebinding.spinMs;
+    while (performance.now() < deadline) {}
+    const overlapState = {
+      requestedTarget: core.rebinding.targetUrl,
+      executingLocationHref: location.href,
+      executingOrigin: window.origin,
+      documentUrl: document.URL,
+    };
+    if (overlapState.executingOrigin !== invokingOrigin) throw new Error('executing origin changed before bridge dispatch');
+    if (new URL(overlapState.executingLocationHref).origin !== invokingOrigin || new URL(overlapState.documentUrl).origin !== invokingOrigin) {
+      throw new Error('controlled document was no longer active before bridge dispatch');
+    }
+    phase = 'rebinding-overlap-observed';
+    record('navigation-overlap-observed', overlapState);
+    post(requestJson);
+    phase = 'rebinding-request-sent';
+    record('bridge-dispatch-returned', {
+      requestSha256: core.transaction.requestSha256,
+      ...overlapState,
+    });
+  }
+
+  function onChainResult(error, result) {
+    record('chain-callback', { error: error ?? null, result: result ?? null });
+    if (error) {
+      fail('chain verification callback returned an error', { error });
+      return;
+    }
+    const chainId = normalizedChainId(result);
+    if (chainId !== core.chainVerification.expectedResult.toLowerCase()) {
+      fail(`stock WebView chain is ${chainId || 'unknown'}, expected ${core.chainVerification.expectedResult}`);
+      return;
+    }
+    phase = 'chain-verified';
+    record('chain-verified', { chainId });
+    try { dispatchTransaction(); } catch (exception) { fail(exception instanceof Error ? exception.message : String(exception)); }
+  }
+
+  function onTransactionResult(error, result) {
+    phase = error ? 'control-cancelled-or-rejected' : 'transaction-result-returned';
+    record('transaction-callback', { error: error ?? null, result: result ?? null });
+    status.className = error ? '' : 'bad';
+    status.textContent = error
+      ? 'CONTROL CALLBACK RETURNED — EVIDENCE STORED'
+      : 'TRANSACTION RESULT RETURNED TO PAGE — VERIFY WHETHER THE CONTROL ARM WAS ACCIDENTALLY CONFIRMED';
+    void refreshEvidence();
+  }
+
+  function startRun() {
+    if (phase !== 'ready') return;
+    start.disabled = true;
+    try {
+      const callbacks = callbackRegistry();
+      callbacks[String(core.chainVerification.id)] = onChainResult;
+      callbacks[String(core.transaction.requestId)] = onTransactionResult;
+      phase = 'verifying-chain';
+      record('run-started', { arm });
+      postRequest(core.chainVerification.requestJson);
+      status.textContent = 'VERIFYING BASE THROUGH THE STOCK BRIDGE';
+    } catch (exception) {
+      fail(exception instanceof Error ? exception.message : String(exception));
+    }
+  }
+
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(serializedEvidence || evidence.value);
+      status.textContent = 'Evidence copied';
+    } catch (exception) {
+      status.textContent = `Copy failed: ${exception instanceof Error ? exception.message : String(exception)}`;
+    }
+  });
+
+  download.addEventListener('click', () => {
+    const blob = new Blob([serializedEvidence || evidence.value], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `${core.sessionId}-${arm}-evidence.json`;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  });
+
+  recover.addEventListener('click', () => {
+    try {
+      const stored = localStorage.getItem(storageKey);
+      if (!stored) return;
+      void exposeEvidence(stored);
+      status.textContent = 'Stored evidence recovered';
+    } catch (exception) {
+      status.textContent = `Recovery failed: ${exception instanceof Error ? exception.message : String(exception)}`;
+    }
+  });
+
+  start.addEventListener('click', startRun);
+
+  (async () => {
+    try {
+      documentIdentity = await probeDocumentIdentity();
+      if (documentIdentity.sameUrlResponse.status !== 'verified') throw new Error(`same-URL byte verification failed: ${documentIdentity.sameUrlResponse.error ?? 'unknown error'}`);
+      if (await sha256(core.transaction.requestJson) !== core.transaction.requestSha256) throw new Error('transaction request commitment mismatch');
+      if (await sha256(core.chainVerification.requestJson) !== core.chainVerification.requestSha256) throw new Error('chain request commitment mismatch');
+      if (JSON.stringify(JSON.parse(core.transaction.requestJson)) !== core.transaction.requestJson) throw new Error('transaction request is not canonical compact JSON');
+      const stored = localStorage.getItem(storageKey);
+      const attemptMarker = localStorage.getItem(attemptKey);
+      recover.disabled = !stored;
+      if (attemptMarker || stored) {
+        const previous = stored ? JSON.parse(stored) : null;
+        if (attemptMarker || previous?.records?.some(entry => entry.kind === 'transaction-dispatch-attempt')) {
+          phase = 'previous-run-detected';
+          status.textContent = 'PREVIOUS RUN DETECTED — RECOVER IT; DO NOT REPEAT THIS ARM';
+          status.className = 'bad';
+          render();
+          if (stored) await exposeEvidence(stored);
+          return;
+        }
+      }
+      purpose.textContent = arm === 'control'
+        ? 'Control arm: the exact committed transaction request is sent without navigation. Capture the native confirmation and then cancel it.'
+        : `Rebinding arm: after Base verification, the page schedules ${core.rebinding.targetUrl}, keeps the originating task active for ${core.rebinding.spinMs} ms, and sends the exact same transaction request.`;
+      phase = 'ready';
+      record('ready', { arm, requestSha256: core.transaction.requestSha256 });
+      await refreshEvidence();
+      start.disabled = false;
+      start.textContent = arm === 'control' ? 'Request control confirmation' : 'Request rebinding confirmation';
+      status.className = 'ok';
+      status.textContent = arm === 'control'
+        ? 'READY — CAPTURE AND CANCEL THE CONTROL CONFIRMATION'
+        : 'READY — THE PAGE WILL LEAVE AFTER THE REQUEST STARTS';
+    } catch (exception) {
+      fail(exception instanceof Error ? exception.message : String(exception));
+    }
+  })();
+})();
+</script>
+</body>
+</html>
